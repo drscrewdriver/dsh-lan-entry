@@ -1,7 +1,7 @@
 {
   "name": "dsh-lan-entry",
-  "version": "0.2.0",
-  "description": "Shows the current desktop host's dsh web entry (port, process launch token, and full entry URL) inside a Settings section. Display-only: never changes the listen address and never forwards or exposes ports.",
+  "version": "0.3.0",
+  "description": "DSH desktop plugin: show the desktop host's dsh web entry (port, process launch token, full URL) in Settings -> LAN entry, with an optional fixed-port reverse proxy and a persisted lock that auto-starts the proxy with the desktop app.",
   "license": "MIT",
   "type": "module",
   "main": "lib/index.js",
