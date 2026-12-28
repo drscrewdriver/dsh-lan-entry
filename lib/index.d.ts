@@ -13,8 +13,8 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { type EntryInfo } from './shared.js';
-export { INFO_PATH, PROXY_START_PATH, PROXY_STOP_PATH, DEFAULT_FIXED_PORT } from './shared.js';
-export type { EntryInfo, InfoResponse, ProxyActionResponse, ProxyState } from './shared.js';
+export { INFO_PATH, PROXY_LOCK_PATH, PROXY_START_PATH, PROXY_STOP_PATH, DEFAULT_FIXED_PORT } from './shared.js';
+export type { EntryInfo, InfoResponse, LockState, ProxyActionResponse, ProxyState } from './shared.js';
 export { FixedPortProxy, ProxyError, validateFixedPort } from './proxy.js';
 export { ProxyController, defaultStateDir, probeProxy } from './proxy-control.js';
 export declare const name = "dsh-lan-entry";

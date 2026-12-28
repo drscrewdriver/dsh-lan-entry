@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here.
 
+## [0.3.0] - 2026-12-28
+
+### Added
+
+- Persisted **lock** switch ("锁定：随桌面版启动自动开启反代"): when locked, the host auto-starts the fixed-port proxy when the desktop app boots, with no manual Start click. The lock is stored in `<DSH_HOME>/lan-entry/lock.json` as `{ locked, port }` (no token).
+- Authenticated route `POST /api/dsh-lan-entry/proxy/lock` with JSON `{ locked: boolean, port?: number }`. Locking on validates and remembers the port and starts the proxy immediately when the entry is known; locking before an entry is captured arms the lock and the proxy starts as soon as `webserver/entry-url` is announced. Unlocking keeps a running daemon alive but restores manual control.
+- `GET /api/dsh-lan-entry/info` now also returns `lock: { locked, port }`; `lock.port` prefills the fixed-port input.
+- Settings panel: lock checkbox, locked/unlocked hint, disabled port input and Stop button while locked with a title explaining how to unlock.
+- Tests: auto-start from a persisted lock on the entry event, lock-on starts, Stop refused with `LOCKED` while locked, Start cannot retarget the locked port, unlock then Stop works, malformed lock requests rejected, arming a lock before the entry arrives, and lock.json round-trip/defaults (including corrupt or invalid port falling back to unlocked).
+
+### Changed
+
+- While locked, `POST /api/dsh-lan-entry/proxy/stop` answers 409 `LOCKED`, and `POST /api/dsh-lan-entry/proxy/start` ignores its `port` and uses the locked port.
+- Startup auto-start is idempotent: if the detached daemon survived the restart it is reused; a failed start is surfaced through `proxy.error` and the lock stays armed for the next start.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

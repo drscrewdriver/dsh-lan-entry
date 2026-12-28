@@ -154,3 +154,30 @@ describe('ProxyController + detached daemon', () => {
     expect(existsSync(join(stateDir, 'proxy.json'))).toBe(false)
   })
 })
+describe('ProxyController lock file', () => {
+  it('defaults to unlocked on the default port and round-trips the lock without any token', () => {
+    const stateDir = tempStateDir()
+    const controller = new ProxyController({ stateDir, daemonScript: DAEMON, execPath: process.execPath })
+    expect(controller.readLock()).toEqual({ locked: false, port: 34568 })
+    expect(controller.setLock(true, 3650)).toEqual({ locked: true, port: 3650 })
+    expect(JSON.parse(readFileSync(join(stateDir, 'lock.json'), 'utf8'))).toEqual({ locked: true, port: 3650 })
+    expect(readFileSync(join(stateDir, 'lock.json'), 'utf8')).not.toMatch(/token/i)
+    // A brand-new controller (next desktop process) sees the persisted lock.
+    expect(new ProxyController({ stateDir, daemonScript: DAEMON, execPath: process.execPath }).readLock()).toEqual({ locked: true, port: 3650 })
+    // Unlocking remembers the port for the form, but is not locked any more.
+    expect(controller.setLock(false)).toEqual({ locked: false, port: 3650 })
+    expect(controller.readLock()).toEqual({ locked: false, port: 3650 })
+    expect(() => controller.setLock(true, 70000)).toThrowError(ProxyError)
+    expect(controller.readLock()).toEqual({ locked: false, port: 3650 })
+  })
+
+  it('falls back to unlocked defaults when lock.json is corrupt or has a bad port', () => {
+    const stateDir = tempStateDir()
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(join(stateDir, 'lock.json'), '{oops')
+    const controller = new ProxyController({ stateDir, daemonScript: DAEMON, execPath: process.execPath })
+    expect(controller.readLock()).toEqual({ locked: false, port: 34568 })
+    writeFileSync(join(stateDir, 'lock.json'), JSON.stringify({ locked: true, port: 0 }))
+    expect(controller.readLock()).toEqual({ locked: false, port: 34568 })
+  })
+})

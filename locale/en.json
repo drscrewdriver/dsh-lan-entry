@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "LAN Entry",
-    "description": "Shows the current desktop host's dsh web entry (port, Auth token, full URL) in Settings, with an optional one-click fixed-port reverse proxy: maps the dynamic port to a fixed port via a separate script process that follows the new port after a desktop restart."
+    "description": "Shows the current desktop host's dsh web entry (port, Auth token, full URL) in Settings, with an optional one-click fixed-port reverse proxy that follows the new port after a desktop restart; lock it to auto-start with the desktop app."
   }
 }

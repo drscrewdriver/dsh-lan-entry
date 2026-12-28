@@ -1,6 +1,6 @@
 {
   "name": "dsh-lan-entry",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Shows the current desktop host's dsh web entry (port, process launch token, and full entry URL) inside a Settings section. Display-only: never changes the listen address and never forwards or exposes ports.",
   "license": "MIT",
   "type": "module",

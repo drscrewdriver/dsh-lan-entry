@@ -1,4 +1,4 @@
-import { type ProxyState } from './shared.js';
+import { type LockState, type ProxyState } from './shared.js';
 /** Default state directory: <DSH_HOME or ~/.dsh>/lan-entry. */
 export declare function defaultStateDir(): string;
 export interface ProxyControllerOptions {
@@ -25,6 +25,14 @@ export declare class ProxyController {
     private readProxyFile;
     /** Remember the CURRENT upstream port for the daemon (best effort, port only). */
     setUpstreamPort(port: number | null): void;
+    /** Persisted lock state; defaults to unlocked on the default fixed port. */
+    readLock(): LockState;
+    /**
+     * Persist the auto-start lock. When locked, the fixed port is remembered and
+     * validated; when unlocked, the remembered port is kept so the form can
+     * prefill it. The file holds only the boolean and port, never the token.
+     */
+    setLock(locked: boolean, rawPort?: unknown): LockState;
     /** Live daemon state: running only when proxy.json points at a responding daemon. */
     status(): Promise<ProxyState>;
     /** Start (or restart on another port) the detached daemon. */

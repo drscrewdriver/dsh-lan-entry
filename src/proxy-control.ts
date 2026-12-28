@@ -17,9 +17,11 @@ import {
   PROXY_APP_ID,
   PROXY_ERROR_FILE,
   PROXY_LISTEN_HOST,
+  LOCK_STATE_FILE,
   PROXY_STATE_FILE,
   PROXY_STATUS_PATH,
   UPSTREAM_STATE_FILE,
+  type LockState,
   type ProxyState,
 } from './shared.js'
 import { ProxyError, validateFixedPort } from './proxy.js'
@@ -151,6 +153,36 @@ export class ProxyController {
     } catch {
       /* best effort */
     }
+  }
+
+  /** Persisted lock state; defaults to unlocked on the default fixed port. */
+  readLock(): LockState {
+    const fallback: LockState = { locked: false, port: DEFAULT_FIXED_PORT }
+    const raw = readJsonFile(join(this.stateDir, LOCK_STATE_FILE))
+    if (raw === null || typeof raw !== 'object') return fallback
+    const value = raw as { locked?: unknown; port?: unknown }
+    const checked = validateFixedPort(value.port ?? DEFAULT_FIXED_PORT)
+    // A lock without a usable port must never auto-start some guessed port.
+    if (value.locked === true) return checked.ok ? { locked: true, port: checked.port } : fallback
+    return { locked: false, port: checked.ok ? checked.port : DEFAULT_FIXED_PORT }
+  }
+
+  /**
+   * Persist the auto-start lock. When locked, the fixed port is remembered and
+   * validated; when unlocked, the remembered port is kept so the form can
+   * prefill it. The file holds only the boolean and port, never the token.
+   */
+  setLock(locked: boolean, rawPort?: unknown): LockState {
+    const current = this.readLock()
+    const checked = validateFixedPort(rawPort === undefined || rawPort === null ? current.port : rawPort)
+    if (!checked.ok) throw new ProxyError(checked.code, checked.message)
+    const next: LockState = { locked: locked === true, port: checked.port }
+    mkdirSync(this.stateDir, { recursive: true })
+    const target = join(this.stateDir, LOCK_STATE_FILE)
+    const temp = target + '.' + String(process.pid) + '.tmp'
+    writeFileSync(temp, JSON.stringify(next) + '\n', 'utf8')
+    renameSync(temp, target)
+    return next
   }
 
   /** Live daemon state: running only when proxy.json points at a responding daemon. */

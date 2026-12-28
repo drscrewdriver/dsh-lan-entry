@@ -3,6 +3,7 @@ export declare const PLUGIN_ID = "dsh-lan-entry";
 export declare const INFO_PATH = "/api/dsh-lan-entry/info";
 export declare const PROXY_START_PATH = "/api/dsh-lan-entry/proxy/start";
 export declare const PROXY_STOP_PATH = "/api/dsh-lan-entry/proxy/stop";
+export declare const PROXY_LOCK_PATH = "/api/dsh-lan-entry/proxy/lock";
 export declare const NAMESPACE = "dsh-lan-entry";
 /** Default fixed port for the optional reverse proxy (the classic dsh web port). */
 export declare const DEFAULT_FIXED_PORT = 34568;
@@ -16,6 +17,8 @@ export declare const PROXY_APP_ID = "dsh-lan-entry-proxy";
 export declare const UPSTREAM_STATE_FILE = "upstream.json";
 export declare const PROXY_STATE_FILE = "proxy.json";
 export declare const PROXY_ERROR_FILE = "proxy-error.json";
+/** Persisted lock: when locked, host startup auto-starts the proxy on `port`. */
+export declare const LOCK_STATE_FILE = "lock.json";
 /** Entry information derived from the single dsh web entry URL. */
 export interface EntryInfo {
     /** Listening port parsed from the entry URL, or null when unknown. */
@@ -38,6 +41,13 @@ export interface ProxyState {
     /** Last listen failure message, cleared on a successful start. */
     error: string | null;
 }
+/** Persisted lock state: the fixed port and whether startup should auto-start the proxy. */
+export interface LockState {
+    /** True when desktop startup should bring the proxy up without a manual click. */
+    locked: boolean;
+    /** Remembered / locked fixed port (validated 1..65535). */
+    port: number;
+}
 /** JSON payload returned by GET /api/dsh-lan-entry/info. */
 export interface InfoResponse extends EntryInfo {
     /** True only after a dsh web entry with both a token and a port was captured. */
@@ -48,6 +58,8 @@ export interface InfoResponse extends EntryInfo {
     lanAddresses: string[];
     /** Default fixed port offered by the settings form. */
     defaultFixedPort: number;
+    /** Persisted auto-start lock state. */
+    lock: LockState;
 }
 /** JSON payload returned by the proxy start/stop routes. */
 export interface ProxyActionResponse {
@@ -55,6 +67,8 @@ export interface ProxyActionResponse {
     proxy?: ProxyState;
     lanAddresses?: string[];
     defaultFixedPort?: number;
+    /** Present after lock changes or when a locked start/stop is refused. */
+    lock?: LockState;
     error?: {
         code: string;
         message: string;

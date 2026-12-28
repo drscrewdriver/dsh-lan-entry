@@ -1,5 +1,5 @@
 import { createServer } from 'node:net'
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -16,7 +16,7 @@ function closeServer(server: { close(cb?: () => void): unknown; closeAllConnecti
 }
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  apply, INFO_PATH, PROXY_START_PATH, PROXY_STOP_PATH, DEFAULT_FIXED_PORT,
+  apply, INFO_PATH, PROXY_START_PATH, PROXY_STOP_PATH, PROXY_LOCK_PATH, DEFAULT_FIXED_PORT,
   parseEntry, probeProxy,
 } from '../src/index.ts'
 import type { InfoResponse, ProxyActionResponse } from '../src/shared.ts'
@@ -151,6 +151,15 @@ function createHarness(options: { getOrigin?: () => string; lanAddresses?: strin
   return h
 }
 
+async function waitFor(cond: () => boolean | Promise<boolean>, ms = 12000): Promise<void> {
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    if (await cond()) return
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error('condition was not met within ' + String(ms) + 'ms')
+}
+
 async function freePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
     const server = createServer()
@@ -168,7 +177,7 @@ const GOOD_URL = 'http://127.0.0.1:4567/?token=abc'
 describe('dsh-lan-entry host', () => {
   it('registers three authenticated exact routes and a global entry-url listener inside one effect', () => {
     const h = createHarness()
-    expect([...h.routes.keys()].sort()).toEqual([INFO_PATH, PROXY_START_PATH, PROXY_STOP_PATH].sort())
+    expect([...h.routes.keys()].sort()).toEqual([INFO_PATH, PROXY_START_PATH, PROXY_STOP_PATH, PROXY_LOCK_PATH].sort())
     for (const route of h.routes.values()) {
       expect(route.kind).toBe('exact')
       expect(route.auth).toBe('required')
@@ -176,6 +185,7 @@ describe('dsh-lan-entry host', () => {
     expect(h.route().path).toBe('/api/dsh-lan-entry/info')
     expect(h.route(PROXY_START_PATH).path).toBe('/api/dsh-lan-entry/proxy/start')
     expect(h.route(PROXY_STOP_PATH).path).toBe('/api/dsh-lan-entry/proxy/stop')
+    expect(h.route(PROXY_LOCK_PATH).path).toBe('/api/dsh-lan-entry/proxy/lock')
     expect(h.listenerOptions()).toEqual({ global: true })
   })
 
@@ -194,6 +204,7 @@ describe('dsh-lan-entry host', () => {
       proxy: { running: false, port: null, host: null, error: null },
       lanAddresses: ['192.168.1.50'],
       defaultFixedPort: DEFAULT_FIXED_PORT,
+      lock: { locked: false, port: DEFAULT_FIXED_PORT },
     })
   })
 
@@ -212,6 +223,7 @@ describe('dsh-lan-entry host', () => {
       proxy: { running: false, port: null, host: null, error: null },
       lanAddresses: ['192.168.1.50'],
       defaultFixedPort: DEFAULT_FIXED_PORT,
+      lock: { locked: false, port: DEFAULT_FIXED_PORT },
     } satisfies InfoResponse)
   })
 
@@ -330,7 +342,7 @@ describe('dsh-lan-entry host', () => {
 describe('dsh-lan-entry proxy routes', () => {
   it('reject non-POST methods on the control routes', async () => {
     const h = createHarness()
-    for (const path of [PROXY_START_PATH, PROXY_STOP_PATH]) {
+    for (const path of [PROXY_START_PATH, PROXY_STOP_PATH, PROXY_LOCK_PATH]) {
       const res = await h.request('GET', path)
       expect(res.status).toBe(405)
       expect(res.headers.allow).toBe('POST')
@@ -407,4 +419,94 @@ describe('dsh-lan-entry proxy routes', () => {
       await closeServer(blocker)
     }
   }, 15000)
+})
+describe('dsh-lan-entry proxy lock (auto-start with the desktop app)', () => {
+  it('auto-starts a persisted lock when the entry event arrives, with no manual start', async () => {
+    const h = createHarness()
+    const port = await freePort()
+    // What survives from the previous run: only the lock file (the daemon may
+    // be gone after a reboot). The plugin must bring the proxy up by itself.
+    writeFileSync(join(h.stateDir, 'lock.json'), JSON.stringify({ locked: true, port }))
+    h.emit([{ label: 'dsh web', url: GOOD_URL }])
+    await waitFor(() => probeProxy(port))
+    const info = await h.info()
+    expect(info.lock).toEqual({ locked: true, port })
+    expect(info.proxy).toMatchObject({ running: true, port, host: '0.0.0.0' })
+    expect(JSON.parse(readFileSync(join(h.stateDir, 'upstream.json'), 'utf8'))).toMatchObject({ port: 4567 })
+    expect(readFileSync(join(h.stateDir, 'upstream.json'), 'utf8')).not.toContain('abc')
+  }, 20000)
+
+  it('locks on demand, refuses stop and port changes while locked, and unlocks back to manual control', async () => {
+    const h = createHarness()
+    h.emit([{ label: 'dsh web', url: GOOD_URL }])
+    const port = await freePort()
+    const locked = await h.request('POST', PROXY_LOCK_PATH, JSON.stringify({ locked: true, port }))
+    expect(locked.status).toBe(200)
+    const lockPayload = JSON.parse(locked.body) as ProxyActionResponse
+    expect(lockPayload.ok).toBe(true)
+    expect(lockPayload.lock).toEqual({ locked: true, port })
+    expect(lockPayload.proxy).toMatchObject({ running: true, port })
+    expect(JSON.parse(readFileSync(join(h.stateDir, 'lock.json'), 'utf8'))).toEqual({ locked: true, port })
+    expect(JSON.parse(readFileSync(join(h.stateDir, 'lock.json'), 'utf8'))).not.toHaveProperty('token')
+
+    const info = await h.info()
+    expect(info.lock).toEqual({ locked: true, port })
+    expect(info.proxy).toMatchObject({ running: true, port })
+
+    // Stop is refused while locked and the daemon keeps running.
+    const refused = await h.request('POST', PROXY_STOP_PATH, '{}')
+    expect(refused.status).toBe(409)
+    expect((JSON.parse(refused.body) as ProxyActionResponse).error?.code).toBe('LOCKED')
+    expect(await probeProxy(port)).toBe(true)
+
+    // A start request cannot move the locked port.
+    const other = await freePort()
+    const retarget = await h.request('POST', PROXY_START_PATH, JSON.stringify({ port: other }))
+    expect(retarget.status).toBe(200)
+    const retargetPayload = JSON.parse(retarget.body) as ProxyActionResponse
+    expect(retargetPayload.proxy).toMatchObject({ running: true, port, host: '0.0.0.0' })
+    expect(await probeProxy(port)).toBe(true)
+    expect(await probeProxy(other)).toBe(false)
+
+    // Unlocking keeps the daemon alive but re-enables the manual stop.
+    const unlocked = await h.request('POST', PROXY_LOCK_PATH, JSON.stringify({ locked: false }))
+    expect(unlocked.status).toBe(200)
+    const unlockedPayload = JSON.parse(unlocked.body) as ProxyActionResponse
+    expect(unlockedPayload.ok).toBe(true)
+    expect(unlockedPayload.lock).toEqual({ locked: false, port })
+    expect(unlockedPayload.proxy).toMatchObject({ running: true, port })
+    const stopped = await h.request('POST', PROXY_STOP_PATH, '{}')
+    expect(stopped.status).toBe(200)
+    expect(await probeProxy(port)).toBe(false)
+    const after = await h.info()
+    expect(after.proxy.running).toBe(false)
+    expect(after.lock).toEqual({ locked: false, port })
+  }, 30000)
+
+  it('rejects malformed lock requests without touching the persisted lock', async () => {
+    const h = createHarness()
+    h.emit([{ label: 'dsh web', url: GOOD_URL }])
+    const notBoolean = await h.request('POST', PROXY_LOCK_PATH, JSON.stringify({ locked: 'yes' }))
+    expect(notBoolean.status).toBe(400)
+    expect((JSON.parse(notBoolean.body) as ProxyActionResponse).error?.code).toBe('INVALID_LOCK')
+    const badPort = await h.request('POST', PROXY_LOCK_PATH, JSON.stringify({ locked: true, port: 0 }))
+    expect(badPort.status).toBe(400)
+    expect((JSON.parse(badPort.body) as ProxyActionResponse).error?.code).toBe('INVALID_PORT')
+    const badJson = await h.request('POST', PROXY_LOCK_PATH, '{not json')
+    expect(badJson.status).toBe(400)
+    expect((await h.info()).lock).toEqual({ locked: false, port: DEFAULT_FIXED_PORT })
+    expect(existsSync(join(h.stateDir, 'lock.json'))).toBe(false)
+  })
+
+  it('arms a lock without an entry and auto-starts once the entry is captured', async () => {
+    const h = createHarness()
+    const port = await freePort()
+    const early = await h.request('POST', PROXY_LOCK_PATH, JSON.stringify({ locked: true, port }))
+    expect(early.status).toBe(200)
+    expect((JSON.parse(early.body) as ProxyActionResponse).lock).toEqual({ locked: true, port })
+    expect((await h.info()).proxy.running).toBe(false)
+    h.emit([{ label: 'dsh web', url: GOOD_URL }])
+    await waitFor(() => probeProxy(port))
+    expect((await h.info()).proxy).toMatchObject({ running: true, port })
+  }, 20000)
 })
