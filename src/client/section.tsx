@@ -6,9 +6,11 @@
  * The component never logs the payload and never writes it to storage.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
-import { INFO_PATH, type InfoResponse } from '../shared'
+import type { ReactNode } from 'react'
+import { DEFAULT_FIXED_PORT, INFO_PATH, type InfoResponse, type ProxyState } from '../shared'
 import { translate } from './locales'
+import { ProxyPanel } from './proxy-panel'
+import { BORDER, buttonStyle, DANGER, disabledStyle, MUTED, noticeStyle, SURFACE, TEXT, valueStyle } from './styles'
 
 export interface SectionProps {
   /** Framework-injected translator for the dsh-lan-entry namespace. */
@@ -16,53 +18,27 @@ export interface SectionProps {
   [key: string]: unknown
 }
 
-type CopyField = 'port' | 'token' | 'url'
+type CopyField = string
 type CopyState = { field: CopyField; ok: boolean } | null
-
-const TEXT = 'var(--dsw-color-text, inherit)'
-const MUTED = 'var(--dsw-color-muted, #6b7280)'
-const BORDER = 'var(--dsw-color-border, rgba(127, 127, 127, 0.3))'
-const SURFACE = 'var(--dsw-color-surface, rgba(127, 127, 127, 0.06))'
-const DANGER = 'var(--dsw-color-danger, #dc2626)'
-const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace'
-
-const buttonStyle: CSSProperties = {
-  padding: '3px 10px',
-  borderRadius: 6,
-  border: '1px solid ' + BORDER,
-  background: 'transparent',
-  color: TEXT,
-  cursor: 'pointer',
-  fontSize: '0.84em',
-  fontFamily: 'inherit',
-  lineHeight: 1.6,
-  whiteSpace: 'nowrap',
-}
-const disabledStyle: CSSProperties = { opacity: 0.55, cursor: 'default' }
-const noticeStyle: CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 4,
-  padding: '10px 12px',
-  borderRadius: 8,
-  border: '1px solid ' + BORDER,
-  background: SURFACE,
-}
-const valueStyle: CSSProperties = {
-  fontFamily: MONO,
-  fontSize: '0.95em',
-  padding: '5px 10px',
-  borderRadius: 8,
-  border: '1px solid ' + BORDER,
-  background: SURFACE,
-  wordBreak: 'break-all',
-  flex: '1 1 220px',
-  minWidth: 0,
-  boxSizing: 'border-box',
-}
 
 function asText(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null
+}
+
+function asPort(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 65535 ? value : null
+}
+
+function normalizeProxy(raw: unknown): ProxyState {
+  const value = (raw !== null && typeof raw === 'object' ? raw : {}) as Partial<ProxyState>
+  const port = asPort(value.port)
+  const running = value.running === true && port !== null
+  return {
+    running,
+    port: running ? port : null,
+    host: running && typeof value.host === 'string' && value.host !== '' ? value.host : null,
+    error: typeof value.error === 'string' && value.error !== '' ? value.error : null,
+  }
 }
 
 function normalizeInfo(raw: unknown): InfoResponse {
@@ -71,10 +47,15 @@ function normalizeInfo(raw: unknown): InfoResponse {
   const token = asText(value.token)
   const url = asText(value.url)
   const origin = asText(value.origin)
+  const proxy = normalizeProxy(value.proxy)
+  const lanAddresses = Array.isArray(value.lanAddresses)
+    ? value.lanAddresses.filter((item): item is string => typeof item === 'string' && item !== '')
+    : []
+  const defaultFixedPort = asPort(value.defaultFixedPort) ?? DEFAULT_FIXED_PORT
   if (value.available === true && port !== null && token !== null && url !== null) {
-    return { available: true, port, token, url, origin }
+    return { available: true, port, token, url, origin, proxy, lanAddresses, defaultFixedPort }
   }
-  return { available: false, port: null, token: null, url: null, origin }
+  return { available: false, port: null, token: null, url: null, origin, proxy, lanAddresses, defaultFixedPort }
 }
 
 async function writeClipboard(text: string): Promise<void> {
@@ -213,7 +194,7 @@ export function Section(props: SectionProps) {
         </div>
       )}
 
-      {ready && (
+      {info !== null && ready && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <Field
             label={tr('port')}
@@ -275,6 +256,14 @@ export function Section(props: SectionProps) {
           >
             <span style={valueStyle}>{url}</span>
           </Field>
+
+          <ProxyPanel
+            info={info}
+            tr={tr}
+            copyField={(field, value) => { void copyField(field, value) }}
+            copyLabel={copyLabel}
+            onRefresh={load}
+          />
         </div>
       )}
 

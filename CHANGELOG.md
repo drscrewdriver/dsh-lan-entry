@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+
+- Optional fixed-port reverse proxy, off by default, started/stopped from **Settings → LAN entry**. Default fixed port 34568 (editable); binds 0.0.0.0 while running.
+- Detached proxy daemon (`lib/lan-proxy.js`) spawned on demand via `ELECTRON_RUN_AS_NODE`, so the fixed port survives a DSH desktop restart. It follows the new dynamic upstream port by re-reading `<DSH_HOME>/lan-entry/upstream.json` on every request (port only, never the token).
+- `FixedPortProxy`: HTTP forwarding plus WebSocket-style upgrade forwarding; rewrites same-origin Host/Origin/Referer authorities to the loopback upstream and preserves cookies, redirects rewritten back to the public fixed host. Includes a local identity path for liveness detection.
+- Authenticated routes `POST /api/dsh-lan-entry/proxy/start` (JSON `{ port }`) and `POST /api/dsh-lan-entry/proxy/stop`; `GET /api/dsh-lan-entry/info` now also returns `proxy`, `lanAddresses`, `defaultFixedPort`.
+- Settings panel: fixed-port input, Start/Stop buttons, running status, last error, stable entry URLs for each LAN IPv4 address plus the local fixed URL, copy buttons, firewall hint, and an explicit LAN-exposure warning.
+- Tests: `test/proxy.test.ts` (HTTP forwarding, header rewriting, dynamic port follow, WebSocket upgrade, stop/release, port conflict) and `test/proxy-control.test.ts` (detached daemon lifecycle, new controller sees the running daemon, upstream change after "restart", stale state). `test/host.test.ts` covers the new routes and payload fields.
+
+### Changed
+
+- The settings section is no longer strictly display-only: without starting the proxy it stays display-only; starting the proxy is an explicit user action that adds a LAN listener.
+- zh/en dictionaries and package metadata updated for the proxy controls.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added
