@@ -36,6 +36,10 @@ export const zh = {
   proxyNoLan: '未检测到局域网 IPv4 地址；可先用下面的本机固定入口。',
   proxyFirewallHint: '手机打不开时，请确认手机与电脑在同一网络，并在 Windows 防火墙中允许该端口入站。',
   proxyNote: '反代是独立脚本进程，只跟随动态端口并做转发，不改变 DSH 的认证方式。停止按钮会结束后台进程并释放端口。',
+  proxyLock: '锁定：随桌面版启动自动开启反代',
+  proxyLockedHint: '已锁定：桌面版每次启动都会自动在固定端口拉起反代，无需人工开启；解锁后才能修改端口或停止反代。',
+  proxyUnlockedHint: '未锁定：需要在本页手动启动反代；锁定后桌面版启动时会自动开启。',
+  proxySaving: '处理中…',
 } as const
 
 export type MessageKey = keyof typeof zh
@@ -75,6 +79,10 @@ export const en: Record<MessageKey, string> = {
   proxyNoLan: 'No LAN IPv4 address was found; use the local stable entry below for now.',
   proxyFirewallHint: 'If your phone cannot connect, make sure it is on the same network as this PC and allow inbound traffic to this port in Windows Firewall.',
   proxyNote: 'The proxy is a separate script process that only follows the dynamic port and forwards traffic; it does not change DSH authentication. Stop ends the background process and releases the port.',
+  proxyLock: 'Lock: auto-start the proxy with the desktop app',
+  proxyLockedHint: 'Locked: every desktop start automatically brings the proxy up on the fixed port, with no manual step. Unlock to change the port or stop the proxy.',
+  proxyUnlockedHint: 'Unlocked: start the proxy manually here. Lock it to have it start automatically whenever the desktop app starts.',
+  proxySaving: 'Working…',
 }
 
 export const dictionaries: Record<string, Record<string, string>> = { zh, en }

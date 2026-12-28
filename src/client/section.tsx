@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { DEFAULT_FIXED_PORT, INFO_PATH, type InfoResponse, type ProxyState } from '../shared'
+import { DEFAULT_FIXED_PORT, INFO_PATH, type InfoResponse, type LockState, type ProxyState } from '../shared'
 import { translate } from './locales'
 import { ProxyPanel } from './proxy-panel'
 import { BORDER, buttonStyle, DANGER, disabledStyle, MUTED, noticeStyle, SURFACE, TEXT, valueStyle } from './styles'
@@ -52,10 +52,12 @@ function normalizeInfo(raw: unknown): InfoResponse {
     ? value.lanAddresses.filter((item): item is string => typeof item === 'string' && item !== '')
     : []
   const defaultFixedPort = asPort(value.defaultFixedPort) ?? DEFAULT_FIXED_PORT
+  const lockValue = (value.lock !== null && typeof value.lock === 'object' ? value.lock : {}) as Partial<LockState>
+  const lock: LockState = { locked: lockValue.locked === true, port: asPort(lockValue.port) ?? defaultFixedPort }
   if (value.available === true && port !== null && token !== null && url !== null) {
-    return { available: true, port, token, url, origin, proxy, lanAddresses, defaultFixedPort }
+    return { available: true, port, token, url, origin, proxy, lanAddresses, defaultFixedPort, lock }
   }
-  return { available: false, port: null, token: null, url: null, origin, proxy, lanAddresses, defaultFixedPort }
+  return { available: false, port: null, token: null, url: null, origin, proxy, lanAddresses, defaultFixedPort, lock }
 }
 
 async function writeClipboard(text: string): Promise<void> {
