@@ -16,9 +16,11 @@ import { networkInterfaces } from 'node:os'
 import {
   DEFAULT_FIXED_PORT,
   INFO_PATH,
+  PROXY_LOCK_PATH,
   PROXY_START_PATH,
   PROXY_STOP_PATH,
   type EntryInfo,
+  type LockState,
   type InfoResponse,
   type ProxyActionResponse,
   type ProxyState,
@@ -26,8 +28,8 @@ import {
 import { ProxyError, validateFixedPort } from './proxy.js'
 import { ProxyController } from './proxy-control.js'
 
-export { INFO_PATH, PROXY_START_PATH, PROXY_STOP_PATH, DEFAULT_FIXED_PORT } from './shared.js'
-export type { EntryInfo, InfoResponse, ProxyActionResponse, ProxyState } from './shared.js'
+export { INFO_PATH, PROXY_LOCK_PATH, PROXY_START_PATH, PROXY_STOP_PATH, DEFAULT_FIXED_PORT } from './shared.js'
+export type { EntryInfo, InfoResponse, LockState, ProxyActionResponse, ProxyState } from './shared.js'
 export { FixedPortProxy, ProxyError, validateFixedPort } from './proxy.js'
 export { ProxyController, defaultStateDir, probeProxy } from './proxy-control.js'
 
@@ -192,13 +194,14 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
   })
 }
 
-function currentInfo(ctx: HostContext, info: EntryInfo, proxy: ProxyState, readLan: () => string[]): InfoResponse {
+function currentInfo(ctx: HostContext, info: EntryInfo, proxy: ProxyState, readLan: () => string[], lock: LockState): InfoResponse {
   const available = info.port !== null && info.token !== null && info.url !== null
   const origin = info.origin ?? fallbackOrigin(ctx)
   const base = {
     proxy,
     lanAddresses: readLan(),
     defaultFixedPort: DEFAULT_FIXED_PORT,
+    lock,
   }
   return available
     ? { available: true, port: info.port, token: info.token, url: info.url, origin, ...base }
@@ -224,7 +227,7 @@ async function handleInfo(
   } catch {
     proxy = { running: false, port: null, host: null, error: null }
   }
-  const body = JSON.stringify(currentInfo(ctx, info, proxy, readLan))
+  const body = JSON.stringify(currentInfo(ctx, info, proxy, readLan, controller.readLock()))
   res.writeHead(200, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
@@ -256,9 +259,13 @@ async function handleProxyStart(
     sendJson(res, code === 'BODY_TOO_LARGE' ? 413 : 400, { ok: false, error: { code, message } })
     return
   }
-  const rawPort = body !== null && typeof body === 'object' && 'port' in body
-    ? (body as { port?: unknown }).port
-    : undefined
+  // A locked proxy always listens on the locked port; the editable input is ignored.
+  const lock = controller.readLock()
+  const rawPort = lock.locked
+    ? lock.port
+    : (body !== null && typeof body === 'object' && 'port' in body
+      ? (body as { port?: unknown }).port
+      : undefined)
   const checked = validateFixedPort(rawPort === undefined ? DEFAULT_FIXED_PORT : rawPort)
   if (!checked.ok) {
     sendJson(res, 400, { ok: false, error: { code: checked.code, message: checked.message } })
@@ -302,6 +309,16 @@ async function handleProxyStop(
     methodNotAllowed(res, 'POST')
     return
   }
+  const lock = controller.readLock()
+  if (lock.locked) {
+    sendJson(res, 409, {
+      ok: false,
+      error: { code: 'LOCKED', message: 'proxy is locked; unlock it before stopping the proxy' },
+      proxy: await controller.status(),
+      lock,
+    })
+    return
+  }
   try {
     const state = await controller.stop()
     const payload: ProxyActionResponse = {
@@ -314,6 +331,70 @@ async function handleProxyStop(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     sendJson(res, 500, { ok: false, error: { code: 'STOP_FAILED', message }, proxy: await controller.status() })
+  }
+}
+
+async function handleProxyLock(
+  req: IncomingMessage,
+  res: ServerResponse,
+  getInfo: () => EntryInfo,
+  controller: ProxyController,
+  readLan: () => string[],
+): Promise<void> {
+  const method = typeof req?.method === 'string' ? req.method.toUpperCase() : 'GET'
+  if (method !== 'POST') {
+    methodNotAllowed(res, 'POST')
+    return
+  }
+  let body: unknown
+  try {
+    body = await readJsonBody(req)
+  } catch (error) {
+    const code = error instanceof ProxyError ? error.code : 'BAD_REQUEST'
+    const message = error instanceof Error ? error.message : String(error)
+    sendJson(res, code === 'BODY_TOO_LARGE' ? 413 : 400, { ok: false, error: { code, message }, lock: controller.readLock() })
+    return
+  }
+  const record = body !== null && typeof body === 'object' ? body as { locked?: unknown; port?: unknown } : {}
+  if (typeof record.locked !== 'boolean') {
+    sendJson(res, 400, {
+      ok: false,
+      error: { code: 'INVALID_LOCK', message: 'body.locked must be a boolean' },
+      lock: controller.readLock(),
+    })
+    return
+  }
+  let lock: LockState
+  try {
+    lock = controller.setLock(record.locked, record.port)
+  } catch (error) {
+    const code = error instanceof ProxyError ? error.code : 'INVALID_PORT'
+    const message = error instanceof Error ? error.message : String(error)
+    sendJson(res, 400, { ok: false, error: { code, message }, lock: controller.readLock() })
+    return
+  }
+  const base = { ok: true, lock, lanAddresses: readLan(), defaultFixedPort: DEFAULT_FIXED_PORT }
+  if (!lock.locked) {
+    sendJson(res, 200, { ...base, proxy: await controller.status() })
+    return
+  }
+  // Locked: bring the proxy up now if the entry is known. The fixed port is
+  // persisted first, so a failed start still leaves the lock armed for the
+  // next desktop startup (and the error is reported through proxy.status).
+  const info = getInfo()
+  if (info.port === null || info.token === null) {
+    sendJson(res, 200, { ...base, proxy: await controller.status() })
+    return
+  }
+  try {
+    controller.setUpstreamPort(info.port)
+    const state = await controller.start(lock.port)
+    sendJson(res, 200, { ...base, proxy: state })
+  } catch (error) {
+    const code = error instanceof ProxyError ? error.code : 'LISTEN_FAILED'
+    const message = error instanceof Error ? error.message : String(error)
+    const status = code === 'INVALID_PORT' ? 400 : code === 'PORT_IN_USE' || code === 'PORT_DENIED' ? 409 : 500
+    sendJson(res, status, { ok: false, error: { code, message }, proxy: await controller.status(), lock })
   }
 }
 
@@ -332,6 +413,7 @@ export function apply(ctx: HostContext, options: ApplyOptions = {}): void {
     daemonScript: options?.daemonScript,
     execPath: options?.execPath,
   })
+  let autoStartPort: number | null = null
 
   ctx.effect(() => {
     const offEntry = ctx.on('webserver/entry-url', (_baseUrl, entries) => {
@@ -340,6 +422,14 @@ export function apply(ctx: HostContext, options: ApplyOptions = {}): void {
         if (next !== undefined) {
           info = next
           controller.setUpstreamPort(next.port)
+          // Locked: bring the fixed-port proxy up at desktop startup with no
+          // manual click. Idempotent when the detached daemon survived the
+          // restart; a failed start is reported through proxy.status().error.
+          const lock = controller.readLock()
+          if (lock.locked && autoStartPort !== next.port) {
+            autoStartPort = next.port
+            void controller.start(lock.port).catch(() => { /* surfaced by status() */ })
+          }
         }
       }
       // The token provider registers its listener after async startup work,
@@ -378,11 +468,21 @@ export function apply(ctx: HostContext, options: ApplyOptions = {}): void {
       },
     })
 
+    const disposeLock = ctx.webServer.register({
+      kind: 'exact',
+      path: PROXY_LOCK_PATH,
+      auth: 'required',
+      handler(req, res) {
+        return handleProxyLock(req, res, () => info, controller, readLan)
+      },
+    })
+
     return () => {
       if (typeof offEntry === 'function') offEntry()
       if (typeof disposeInfo === 'function') disposeInfo()
       if (typeof disposeStart === 'function') disposeStart()
       if (typeof disposeStop === 'function') disposeStop()
+      if (typeof disposeLock === 'function') disposeLock()
       // Do not stop the detached proxy daemon here: it must survive restarts.
     }
   }, 'dsh-lan-entry: entry listener and routes')
