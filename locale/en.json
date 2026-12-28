@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "LAN Entry",
+    "description": "Shows the current desktop host's dsh web entry (port, Auth token, full URL) in Settings. Display-only: it never changes the listen address, forwards ports, or exposes anything to the network."
+  }
+}
