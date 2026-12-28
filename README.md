@@ -1,32 +1,52 @@
 # dsh-lan-entry
 
-A display-only DSH desktop plugin that shows the current host's `dsh web` entry in **Settings → LAN entry**: the listening port, the process launch **Auth token**, and the complete entry URL (`http://127.0.0.1:<port>/?token=<token>`).
+A DSH desktop plugin that shows the current host's `dsh web` entry in **Settings → LAN entry** — port, process-level **Auth token**, full entry URL — and offers a one-click **fixed-port reverse proxy**: a separate script process listens on a fixed port and forwards to the desktop host's current random port, following a new port after a desktop restart so LAN / phone control has a stable address.
 
-The desktop host starts with `--host 127.0.0.1 --port 0` (a random port every run) and never prints the `dsh web` URL anywhere visible. This plugin surfaces those facts in the app window so you can wire up your own tunnel or port forward.
+The desktop host starts with `--host 127.0.0.1 --port 0` (a random port every run) and never prints the `dsh web` URL anywhere visible. This plugin surfaces those facts in the app window and adds an optional stable entry.
 
-## Scope — display only
+## What it does
 
-- It does **not** change the listen address or start parameters.
-- It does **not** forward ports, open tunnels, start proxies, or expose the host to the network.
-- It does **not** replace `dsh-client-remote-connection` or any login UI.
-- Reaching the host from a phone or a LAN still requires your own SSH tunnel or proxy. That remains your responsibility.
+- **Display**: port, Auth token (masked by default; show/hide/copy), full entry URL, refresh.
+- **Optional fixed-port reverse proxy (off by default)**: pressing **Start proxy** launches a separate Node script process listening on a fixed local port (default `34568`, editable; bound to `0.0.0.0` for LAN access) and forwards HTTP requests and WebSocket upgrades to the current dynamic port.
+  - When the dynamic port changes (e.g. the desktop host restarts), the next request follows the new port automatically.
+  - The proxy script runs detached from the desktop host: it keeps listening on the same fixed port after DSH exits/restarts until you press **Stop proxy** or shut down the machine.
+  - The settings panel lists a stable entry URL for every LAN IPv4 address plus a local stable URL, each with a copy button.
+- **What it does not do**: change DSH's listen address or start parameters, change authentication, open tunnels/relays, or replace `dsh-client-remote-connection` / any login UI.
+
+## Using the proxy
+
+1. Open **Settings → LAN entry** and check the current port / token / URL.
+2. Under **Fixed-port reverse proxy**, enter a fixed port (default `34568`) and press **Start proxy**. The status becomes “Running · 0.0.0.0:34568”.
+3. Open the **Stable entry URLs (LAN)** item for your PC's LAN IP (`http://<lan-ip>:<fixed-port>/?token=<token>`) on a phone browser. The token changes each time DSH restarts — copy it again from this page; the fixed port and host:port stay the same.
+4. Press **Stop proxy** when done: the proxy process ends and the port is released.
+5. If the phone cannot connect: make sure it is on the same network as this PC and allow inbound traffic to the fixed port in Windows Firewall (Windows may prompt the first time the port is bound).
 
 ## How it works
 
-- **Host half** (`lib/index.js`): listens to the host's `webserver/entry-url` collection event (with `{ global: true }`) and caches the first entry URL that carries a non-empty `token` query parameter and an explicit port. It serves the cached facts from an exact route:
+- **Host half** (`lib/index.js`): listens to the host's `webserver/entry-url` collection event (with `{ global: true }`) and caches the first entry URL that carries a non-empty `token` query parameter and an explicit port. It writes the current entry **port only** (never the token) to `<DSH_HOME>/lan-entry/upstream.json` and registers three exact routes, all with `auth: required`:
 
   ```
-  GET /api/dsh-lan-entry/info   (auth: required)
-  -> 200 application/json; charset=utf-8, cache-control: no-store
-  { available, port, token, url, origin }
+  GET  /api/dsh-lan-entry/info          -> { available, port, token, url, origin, proxy, lanAddresses, defaultFixedPort }
+  POST /api/dsh-lan-entry/proxy/start   { port }  -> start / switch the fixed-port proxy
+  POST /api/dsh-lan-entry/proxy/stop               -> stop the proxy and release the port
   ```
 
-  The token is the process-level launch token owned by `@deepseek-ai/dsh-host-authentication-token`. The entry-url event is its only outward path, so the plugin reads it from there and never from disk or config. The token is never logged or written to disk.
-- **Client half** (`lib/client.js`): registers the `zh`/`en` dictionaries and contributes one `settings.section` entry (`id: dsh-lan-entry`, `order: 55`, label 「局域网接入 / LAN entry」). The section fetches the route on mount with `credentials: same-origin`, masks the token by default, and offers show/hide, copy, and refresh.
+- **Proxy core** (`lib/proxy.js`): `FixedPortProxy` forwards with Node's `http` / `net`. Every request re-reads the current port from `upstream.json`, so a desktop restart with a new port needs no proxy restart. Only same-origin `Host`/`Origin`/`Referer` authorities are rewritten to the loopback upstream; cookies and the launch token pass through untouched, so the host's own authentication remains the gate.
+- **Detached script process** (`lib/lan-proxy.js`): spawned detached by the host half when you press Start (Electron is run as Node via `ELECTRON_RUN_AS_NODE=1`). It writes `<DSH_HOME>/lan-entry/proxy.json` (pid, port, listen host) and answers its own identity at `/__dsh_lan_entry_proxy/status`, so the next desktop process can tell the proxy is still running.
+- **Client half** (`lib/client.js`): registers the `zh`/`en` dictionaries and contributes one `settings.section` entry (`id: dsh-lan-entry`, `order: 55`, label 「局域网接入 / LAN entry」). The section fetches the info route with `credentials: same-origin`, masks the token by default, and offers show/hide, copy, and refresh; the proxy panel adds the fixed-port input, Start/Stop buttons, running status, stable URL list, and copy buttons.
+
+State files hold only port / pid / listen host — **never the token**. The token is the process-level launch token owned by `@deepseek-ai/dsh-host-authentication-token`; the entry-url event is its only outward path, so the plugin reads it from there and never from disk or config, and never logs or writes it.
 
 ### Late load
 
-`webserver/entry-url` is announced once after startup. If the plugin is installed or reloaded after that announcement, no entry has been captured yet and the route answers `available: false`. The section then shows 「未捕获入口信息 / Entry not captured」 and asks you to restart DSH. Opening or refreshing the section afterwards fetches live facts, so the port and token always match the current process.
+`webserver/entry-url` is announced once after startup. If the plugin is installed or reloaded after that announcement, no entry has been captured yet and the route answers `available: false`; the section shows 「未捕获入口信息 / Entry not captured」 and asks you to restart DSH. A proxy that is already running is unaffected and is still detected by the settings page after a desktop restart.
+
+## Security
+
+- The token is a login credential for the host's web GUI. Treat the full URL like a password.
+- All three routes use `auth: required`; requests without an authenticated session are rejected by the host (401/403). Responses carry `cache-control: no-store` and `x-content-type-options: nosniff`.
+- **Starting the proxy adds a listener on `0.0.0.0:<fixed-port>`** — an explicit user action. Access still requires the token and the proxy never bypasses host authentication; only enable it on a trusted LAN and press Stop when done.
+- Same-origin Host/Origin/Referer authorities are rewritten to the loopback upstream; a foreign `Origin` is left untouched for the host to judge. The token is never logged or written to disk.
 
 ## Requirements
 
@@ -47,7 +67,7 @@ In the profile's `package.json`, add the tarball to `dependencies` and `dsh-lan-
 
 ```json
 {
-  "dependencies": { "dsh-lan-entry": "file:E:/path/to/dsh-lan-entry-0.1.0.tgz" },
+  "dependencies": { "dsh-lan-entry": "file:E:/path/to/dsh-lan-entry-0.2.0.tgz" },
   "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-desktop-host", "dsh-lan-entry"] } }
 }
 ```
@@ -59,36 +79,33 @@ pnpm install --ignore-scripts
 
 Restart DeepSeek Harness, open **Settings → 局域网接入 / LAN entry**, and check the port, token, and URL. The plugin must be loaded at process start to receive the one-shot entry-url announcement; after a hot install, restart DSH.
 
-For a web profile, `dsh plugin --profile <name> add <tarball>` performs the same dependency + bundle registration.
-
-## Security
-
-- The token is a login credential for the host's web GUI. Treat the full URL like a password.
-- The info route is registered with `auth: required` (the default). A request without an authenticated session is rejected by the host (401/403).
-- Responses carry `cache-control: no-store` and `x-content-type-options: nosniff`. The plugin never logs the token.
-- The section masks the token by default; revealing it or copying the URL is an explicit user action.
-- Because the desktop host binds only to `127.0.0.1`, the token is only reachable from this machine unless *you* forward the port. The plugin adds no exposure of its own.
-
 ## Development
 
 ```bash
 npm install
 npm run typecheck   # host + client type surfaces
 npm run build       # tsc host -> lib/*.js, tsdown client -> lib/client.js
-npm test            # vitest: test/host.test.ts
+npm test            # vitest: host routes, FixedPortProxy core, detached-process control
 npm run gate        # typecheck + build + test
 ```
 
 Layout:
 
 ```
-src/index.ts             host half (entry-url listener + info route)
-src/shared.ts            shared constants and wire types
-src/client/index.tsx     browser half (locale registration + settings.section)
-src/client/section.tsx   the settings section component
-src/client/locales.ts    zh/en UI dictionaries
-locale/*.json            package metadata (title/description) for the marketplace
-test/host.test.ts        host unit tests (mocked ctx.on/webServer/effect)
+src/index.ts               host half (entry-url listener + info routes + proxy control)
+src/proxy.ts               FixedPortProxy: HTTP + WebSocket forwarding core
+src/proxy-control.ts       ProxyController: detached daemon start/stop/status
+src/lan-proxy.ts           the detached proxy script process
+src/shared.ts              shared constants, state file names and wire types
+src/client/index.tsx       browser half (locale registration + settings.section)
+src/client/section.tsx     the settings section component
+src/client/proxy-panel.tsx fixed-port proxy panel (buttons/status/URL list)
+src/client/styles.ts       shared inline styles
+src/client/locales.ts      zh/en UI dictionaries
+locale/*.json              package metadata (title/description)
+test/host.test.ts          host route unit tests
+test/proxy.test.ts         FixedPortProxy unit tests (WebSocket, dynamic port, conflicts)
+test/proxy-control.test.ts detached daemon lifecycle and restart-follow tests
 ```
 
 ## License
