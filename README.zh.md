@@ -11,6 +11,7 @@
   - 动态端口变化时（例如桌面宿主重启），下一次请求自动跟随新端口。
   - 反代脚本进程脱离桌面宿主运行：桌面退出/重启后仍保持监听（端口固定不变），直到在界面里点「停止反代」或关机。
   - 设置页列出每个局域网 IPv4 地址对应的固定入口 URL 与本机固定入口 URL，可一键复制。
+  - **锁定（随桌面版启动自动开启）**：在反代面板勾选锁定后，固定端口会被记住；之后每次桌面版启动都会自动在该端口拉起反代，无需再点「启动反代」。锁定期间端口输入框与「停止反代」按钮禁用（先解锁才能改端口或停止）。
 - **不做什么**：不修改 DSH 的监听地址或启动参数，不改变认证方式，不做隧道/中继，不替代 `dsh-client-remote-connection` 或任何登录 UI。
 
 ## 使用反代
@@ -18,20 +19,23 @@
 1. 打开 **设置 → 局域网接入**，确认已显示当前端口 / token / URL。
 2. 在「固定端口反代」里填固定端口（默认 `34568`），点 **启动反代**。状态变为「运行中 · 0.0.0.0:34568」。
 3. 把「固定入口 URL（局域网）」里对应你电脑局域网 IP 的 URL（`http://<局域网IP>:<固定端口>/?token=<token>`）发到手机浏览器打开即可。token 每次 DSH 进程重启会变，从设置页重新复制即可；固定端口与 URL 的 host:port 不变。
-4. 不用时点 **停止反代**：反代进程结束、端口释放。
-5. 若手机打不开：确认手机与电脑在同一网络，并在 Windows 防火墙中允许该固定端口入站（首次监听时系统可能弹窗询问）。
+4. 可选：勾选 **「锁定：随桌面版启动自动开启反代」**，此后桌面版每次启动都会自动拉起反代，无需人工点击；解锁后才能改端口或点停止。
+5. 不用时点 **停止反代**：反代进程结束、端口释放。
+6. 若手机打不开：确认手机与电脑在同一网络，并在 Windows 防火墙中允许该固定端口入站（首次监听时系统可能弹窗询问）。
 
 ## 工作原理
 
-- **host 半**（`lib/index.js`）：用 `{ global: true }` 监听宿主的 `webserver/entry-url` 收集事件，缓存第一个带非空 `token` 查询参数且有显式端口的入口 URL；把当前入口端口（仅端口号，不含 token）写入 `<DSH_HOME>/lan-entry/upstream.json`。注册三个精确路由，均为 `auth: required`：
+- **host 半**（`lib/index.js`）：用 `{ global: true }` 监听宿主的 `webserver/entry-url` 收集事件，缓存第一个带非空 `token` 查询参数且有显式端口的入口 URL；把当前入口端口（仅端口号，不含 token）写入 `<DSH_HOME>/lan-entry/upstream.json`。注册四个精确路由，均为 `auth: required`：
 
   ```
-  GET  /api/dsh-lan-entry/info          -> { available, port, token, url, origin, proxy, lanAddresses, defaultFixedPort }
+  GET  /api/dsh-lan-entry/info          -> { available, port, token, url, origin, proxy, lanAddresses, defaultFixedPort, lock }
   POST /api/dsh-lan-entry/proxy/start   { port }  -> 启动/切换固定端口反代
-  POST /api/dsh-lan-entry/proxy/stop               -> 停止反代并释放端口
+  POST /api/dsh-lan-entry/proxy/stop               -> 停止反代并释放端口（锁定时 409 LOCKED）
+  POST /api/dsh-lan-entry/proxy/lock    { locked, port? } -> 保存/取消锁定（锁定时立即启动反代）
   ```
 
 - **反代核心**（`lib/proxy.js`）：`FixedPortProxy` 用 Node 的 `http` / `net` 转发请求。每次请求都重新解析 `upstream.json` 中的当前端口，所以桌面重启换端口后无需重启反代。只把同源请求的 `Host`/`Origin`/`Referer` 权威重写为 loopback 上游；Cookie 与 launch token 原样透传，宿主的认证仍是唯一门槛。
+- **锁定 / 自动启动**：`POST .../proxy/lock` 校验并写入 `<DSH_HOME>/lan-entry/lock.json`（`{ locked, port }`，不含 token）。`locked: true` 时，host 半的 `webserver/entry-url` 处理函数在拿到入口后自动按锁定端口启动反代——这就是桌面版启动无需人工点击的原因。启动是幂等的：若独立反代进程在上次退出后仍存活，会直接复用。锁定期间 `proxy/stop` 返回 409 `LOCKED`，`proxy/start` 忽略传入的 `port` 而使用锁定端口；解锁后恢复手动停止与改端口。
 - **独立脚本进程**（`lib/lan-proxy.js`）：在设置页点「启动反代」时由 host 半以 detached 方式拉起（Electron 用 `ELECTRON_RUN_AS_NODE=1` 以 Node 模式运行）。它写 `<DSH_HOME>/lan-entry/proxy.json`（pid、端口、监听地址）并在内部路径 `/__dsh_lan_entry_proxy/status` 应答身份与端口，供下一次桌面进程识别「反代仍在运行」。
 - **client 半**（`lib/client.js`）：注册 `zh`/`en` 字典，并向 `settings.section` 槽贡献一个条目（`id: dsh-lan-entry`，`order: 55`，标题「局域网接入 / LAN entry」）。设置卡挂载时以 `credentials: same-origin` 请求信息路由；token 默认遮罩，支持显示/隐藏、复制、刷新；反代面板提供固定端口输入、启动/停止按钮、运行状态、固定 URL 列表与复制。
 
@@ -44,8 +48,8 @@
 ## 安全
 
 - token 是宿主网页 GUI 的登录凭据，完整 URL 等同于密码，请勿外泄。
-- 三个路由都用 `auth: required` 注册；没有已认证会话的请求会被宿主拒绝（401/403）。响应带 `cache-control: no-store`、`x-content-type-options: nosniff`。
-- **启动反代会新增一个监听在 `0.0.0.0:<固定端口>` 的入口**：这是你有意的显式操作。访问仍需 token，且反代不绕过宿主认证；请只在可信局域网内开启，不用时点「停止反代」。
+- 四个路由都用 `auth: required` 注册；没有已认证会话的请求会被宿主拒绝（401/403）。响应带 `cache-control: no-store`、`x-content-type-options: nosniff`。
+- **启动或锁定反代会新增一个监听在 `0.0.0.0:<固定端口>` 的入口**：这是你有意的显式操作（锁定后每次桌面启动都会自动恢复该监听，直到解锁并停止）。访问仍需 token，且反代不绕过宿主认证；请只在可信局域网内开启，不用时点「停止反代」。
 - 反代对同源请求重写 Host/Origin/Referer 到 loopback 上游；来自其它源的 `Origin` 保持原样交给宿主判定。不会把 token 写入日志或磁盘。
 
 ## 环境要求
@@ -54,6 +58,24 @@
 - 从源码构建需要 Node `>=22.19.0 || >=24.0.0`。
 
 ## 安装
+
+### 从 npm 安装
+
+包以 `dsh-lan-entry` 发布在 npm 公共源上。装进 desktop profile（它是 pnpm workspace root，必须带 `-w`）并重启 DeepSeek Harness：
+
+```bash
+dsh plugin --profile desktop add dsh-lan-entry -w
+```
+
+如果本机 npm 配置指向的镜像尚未同步新版本，显式钉公共源：
+
+```bash
+dsh plugin --profile desktop add dsh-lan-entry -w --registry=https://registry.npmjs.org
+```
+
+确认 `~/.dsh/profiles/desktop/package.json` 的 `dsh.profile.bundles` 里有 `dsh-lan-entry`（插件 CLI 通常会自动补上）。
+
+### 从本地构建 / tarball 安装
 
 先在本仓库构建/打包，再把 tarball 装进 desktop profile（`C:\Users\<you>\.dsh\profiles\desktop`）：
 
@@ -67,7 +89,7 @@ npm pack
 
 ```json
 {
-  "dependencies": { "dsh-lan-entry": "file:E:/path/to/dsh-lan-entry-0.2.0.tgz" },
+  "dependencies": { "dsh-lan-entry": "file:E:/path/to/dsh-lan-entry-0.3.0.tgz" },
   "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-desktop-host", "dsh-lan-entry"] } }
 }
 ```

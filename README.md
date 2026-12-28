@@ -11,6 +11,7 @@ The desktop host starts with `--host 127.0.0.1 --port 0` (a random port every ru
   - When the dynamic port changes (e.g. the desktop host restarts), the next request follows the new port automatically.
   - The proxy script runs detached from the desktop host: it keeps listening on the same fixed port after DSH exits/restarts until you press **Stop proxy** or shut down the machine.
   - The settings panel lists a stable entry URL for every LAN IPv4 address plus a local stable URL, each with a copy button.
+  - **Lock (auto-start with the desktop app)**: tick the lock checkbox in the proxy panel and the fixed port is persisted; every later desktop start brings the proxy up automatically on that port without pressing Start. While locked, the port field and Stop button are disabled (unlock first to change the port or stop the proxy).
 - **What it does not do**: change DSH's listen address or start parameters, change authentication, open tunnels/relays, or replace `dsh-client-remote-connection` / any login UI.
 
 ## Using the proxy
@@ -18,20 +19,23 @@ The desktop host starts with `--host 127.0.0.1 --port 0` (a random port every ru
 1. Open **Settings → LAN entry** and check the current port / token / URL.
 2. Under **Fixed-port reverse proxy**, enter a fixed port (default `34568`) and press **Start proxy**. The status becomes “Running · 0.0.0.0:34568”.
 3. Open the **Stable entry URLs (LAN)** item for your PC's LAN IP (`http://<lan-ip>:<fixed-port>/?token=<token>`) on a phone browser. The token changes each time DSH restarts — copy it again from this page; the fixed port and host:port stay the same.
-4. Press **Stop proxy** when done: the proxy process ends and the port is released.
-5. If the phone cannot connect: make sure it is on the same network as this PC and allow inbound traffic to the fixed port in Windows Firewall (Windows may prompt the first time the port is bound).
+4. Optional: tick **Lock: auto-start the proxy with the desktop app** to have the proxy come up by itself on every desktop start (no manual click). Unlock to change the port or press Stop.
+5. Press **Stop proxy** when done: the proxy process ends and the port is released.
+6. If the phone cannot connect: make sure it is on the same network as this PC and allow inbound traffic to the fixed port in Windows Firewall (Windows may prompt the first time the port is bound).
 
 ## How it works
 
-- **Host half** (`lib/index.js`): listens to the host's `webserver/entry-url` collection event (with `{ global: true }`) and caches the first entry URL that carries a non-empty `token` query parameter and an explicit port. It writes the current entry **port only** (never the token) to `<DSH_HOME>/lan-entry/upstream.json` and registers three exact routes, all with `auth: required`:
+- **Host half** (`lib/index.js`): listens to the host's `webserver/entry-url` collection event (with `{ global: true }`) and caches the first entry URL that carries a non-empty `token` query parameter and an explicit port. It writes the current entry **port only** (never the token) to `<DSH_HOME>/lan-entry/upstream.json` and registers four exact routes, all with `auth: required`:
 
   ```
-  GET  /api/dsh-lan-entry/info          -> { available, port, token, url, origin, proxy, lanAddresses, defaultFixedPort }
+  GET  /api/dsh-lan-entry/info          -> { available, port, token, url, origin, proxy, lanAddresses, defaultFixedPort, lock }
   POST /api/dsh-lan-entry/proxy/start   { port }  -> start / switch the fixed-port proxy
-  POST /api/dsh-lan-entry/proxy/stop               -> stop the proxy and release the port
+  POST /api/dsh-lan-entry/proxy/stop               -> stop the proxy and release the port (409 LOCKED while locked)
+  POST /api/dsh-lan-entry/proxy/lock    { locked, port? } -> persist / clear the auto-start lock (locking starts the proxy now)
   ```
 
 - **Proxy core** (`lib/proxy.js`): `FixedPortProxy` forwards with Node's `http` / `net`. Every request re-reads the current port from `upstream.json`, so a desktop restart with a new port needs no proxy restart. Only same-origin `Host`/`Origin`/`Referer` authorities are rewritten to the loopback upstream; cookies and the launch token pass through untouched, so the host's own authentication remains the gate.
+- **Lock / auto-start**: `POST .../proxy/lock` validates and writes `<DSH_HOME>/lan-entry/lock.json` (`{ locked, port }`, never the token). When `locked` is true, the `webserver/entry-url` handler in the host half starts the proxy on that port as soon as the entry is captured — this is what makes a desktop start need no manual click. Starting is idempotent, so a detached daemon that survived the restart is simply reused. While locked, `proxy/stop` answers 409 `LOCKED` and `proxy/start` ignores its `port` in favour of the locked one; unlocking restores manual Stop and port editing.
 - **Detached script process** (`lib/lan-proxy.js`): spawned detached by the host half when you press Start (Electron is run as Node via `ELECTRON_RUN_AS_NODE=1`). It writes `<DSH_HOME>/lan-entry/proxy.json` (pid, port, listen host) and answers its own identity at `/__dsh_lan_entry_proxy/status`, so the next desktop process can tell the proxy is still running.
 - **Client half** (`lib/client.js`): registers the `zh`/`en` dictionaries and contributes one `settings.section` entry (`id: dsh-lan-entry`, `order: 55`, label 「局域网接入 / LAN entry」). The section fetches the info route with `credentials: same-origin`, masks the token by default, and offers show/hide, copy, and refresh; the proxy panel adds the fixed-port input, Start/Stop buttons, running status, stable URL list, and copy buttons.
 
@@ -44,8 +48,8 @@ State files hold only port / pid / listen host — **never the token**. The toke
 ## Security
 
 - The token is a login credential for the host's web GUI. Treat the full URL like a password.
-- All three routes use `auth: required`; requests without an authenticated session are rejected by the host (401/403). Responses carry `cache-control: no-store` and `x-content-type-options: nosniff`.
-- **Starting the proxy adds a listener on `0.0.0.0:<fixed-port>`** — an explicit user action. Access still requires the token and the proxy never bypasses host authentication; only enable it on a trusted LAN and press Stop when done.
+- All four routes use `auth: required`; requests without an authenticated session are rejected by the host (401/403). Responses carry `cache-control: no-store` and `x-content-type-options: nosniff`.
+- **Starting or locking the proxy adds a listener on `0.0.0.0:<fixed-port>`** — an explicit user action (a lock makes the same listener come back automatically on every desktop start until you unlock and stop it). Access still requires the token and the proxy never bypasses host authentication; only enable it on a trusted LAN and press Stop when done.
 - Same-origin Host/Origin/Referer authorities are rewritten to the loopback upstream; a foreign `Origin` is left untouched for the host to judge. The token is never logged or written to disk.
 
 ## Requirements
@@ -54,6 +58,24 @@ State files hold only port / pid / listen host — **never the token**. The toke
 - Node `>=22.19.0 || >=24.0.0` for building from source.
 
 ## Install
+
+### From npm
+
+The package is published on the public npm registry as `dsh-lan-entry`. Install it into the desktop profile (a pnpm workspace root, so `-w` is required) and restart DeepSeek Harness:
+
+```bash
+dsh plugin --profile desktop add dsh-lan-entry -w
+```
+
+If your npm config points at a mirror that has not synced the release yet, pin the public registry:
+
+```bash
+dsh plugin --profile desktop add dsh-lan-entry -w --registry=https://registry.npmjs.org
+```
+
+Make sure `dsh-lan-entry` is listed in `dsh.profile.bundles` of `~/.dsh/profiles/desktop/package.json` (the plugin CLI normally does this for you).
+
+### From a local build or tarball
 
 Build/pack the repository, then add the tarball to the desktop profile (`C:\Users\<you>\.dsh\profiles\desktop`):
 
@@ -67,7 +89,7 @@ In the profile's `package.json`, add the tarball to `dependencies` and `dsh-lan-
 
 ```json
 {
-  "dependencies": { "dsh-lan-entry": "file:E:/path/to/dsh-lan-entry-0.2.0.tgz" },
+  "dependencies": { "dsh-lan-entry": "file:E:/path/to/dsh-lan-entry-0.3.0.tgz" },
   "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-desktop-host", "dsh-lan-entry"] } }
 }
 ```
