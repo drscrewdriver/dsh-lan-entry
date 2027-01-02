@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here.
 
+## [0.4.0] - 2027-01-02
+
+### Added
+
+- Declare `dsh.dataDirs` protocol v2: `dsh-lan-entry-data` (`root: "dshHome"`, `path: "lan-entry"`, `role: "config"`) so backup/migration tools discover the persisted lock/proxy/upstream state. Static metadata only; no runtime dependency or storage change.
+- Verified with `dsh-data-dirs validate` (ok, v2, 1 area, 0 error / 0 warning); typecheck, build and tests green.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added
